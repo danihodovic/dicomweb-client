@@ -630,9 +630,9 @@ class DICOMwebClient:
                 # array of DICOM data sets. However, some origin servers may
                 # incorrectly sent an individual data set.
                 if isinstance(decoded_response, dict):
-                    return [decoded_response]
-                return decoded_response
-            return []
+                    return [decoded_response], response
+                return decoded_response, response
+            return [], response
 
         if get_remaining:
             results = []
@@ -640,14 +640,22 @@ class DICOMwebClient:
                 params = {}
             params['offset'] = params.get('offset', 0)
             while True:
-                subset = get(url, params, stream)
+                subset, response = get(url, params, stream)
                 if len(subset) == 0:
                     break
                 results.extend(subset)
                 params['offset'] += len(subset)
+                # A short page without a Warning header means the server
+                # returned everything it had, so skip the empty-page request.
+                limit = params.get('limit')
+                no_warning = 'Warning' not in response.headers
+                is_short = limit is not None and len(subset) < int(limit)
+                if no_warning and is_short:
+                    break
             return results
         else:
-            return get(url, params, stream)
+            subset, _ = get(url, params, stream)
+            return subset
 
     @classmethod
     def _extract_part_content(cls, part: bytes) -> Union[bytes, None]:
