@@ -3,11 +3,13 @@ import xml.etree.ElementTree as ET
 from io import BytesIO
 from http import HTTPStatus
 from typing import Generator
+from urllib.parse import parse_qs
 
 import pytest
 import pydicom
 from requests.exceptions import HTTPError
 from retrying import RetryError
+from werkzeug.wrappers import Request
 
 from dicomweb_client.web import DICOMwebClient, _load_xml_dataset
 
@@ -1650,3 +1652,51 @@ def test_uid_permissive_validation_fail(httpserver, uid):
     with pytest.raises(ValueError,
                        match=f'UID {uid!r} must match regex'):
         client.search_for_series(study_instance_uid=uid)
+
+
+def _serve_pages(httpserver, pages, warning=False):
+    """Serve ``pages[offset]`` as DICOM JSON, with a Warning header if asked."""
+    def app(environ, start_response):
+        httpserver.requests.append(Request(environ))
+        query = parse_qs(environ['QUERY_STRING'])
+        offset = int(query.get('offset', ['0'])[0])
+        body = json.dumps(pages.get(offset, [])).encode('utf-8')
+        headers = [('Content-Type', 'application/dicom+json')]
+        if warning:
+            headers.append(('Warning', '299 Server: results truncated'))
+        start_response('200 OK', headers)
+        return [body]
+
+    httpserver._server.app = app
+
+
+def _offsets(httpserver):
+    return [
+        int(request.args.get('offset', 0)) for request in httpserver.requests
+    ]
+
+
+def test_get_remaining_short_page_without_warning_stops(httpserver, client):
+    pages = {0: [{'a': 1}, {'a': 2}]}
+    _serve_pages(httpserver, pages)
+    results = client.search_for_studies(limit=5, get_remaining=True)
+    assert results == pages[0]
+    assert _offsets(httpserver) == [0]
+
+
+def test_get_remaining_warning_requests_next_page(httpserver, client):
+    pages = {0: [{'a': 1}, {'a': 2}], 2: [{'a': 3}]}
+    _serve_pages(httpserver, pages, warning=True)
+    results = client.search_for_studies(limit=5, get_remaining=True)
+    assert results == pages[0] + pages[2]
+    assert _offsets(httpserver) == [0, 2, 3]
+
+
+def test_get_remaining_full_page_without_warning_requests_next_page(
+    httpserver, client
+):
+    pages = {0: [{'a': 1}, {'a': 2}], 2: [{'a': 3}]}
+    _serve_pages(httpserver, pages)
+    results = client.search_for_studies(limit=2, get_remaining=True)
+    assert results == pages[0] + pages[2]
+    assert _offsets(httpserver) == [0, 2]
